@@ -86,7 +86,7 @@ class CameraStreamService : LifecycleService() {
         )
         mjpegServer.start()
         _isStreaming.value = true
-        _streamUrl.value = "http://$$@@${NetworkUtils.getLocalIpAddress()}:8080"
+        _streamUrl.value = "http://${NetworkUtils.getLocalIpAddress()}:8080"
         updateWakeLock(_keepAliveScreenLock.value)
         bindCamera()
     }
