@@ -98,7 +98,7 @@ class CameraStreamService : LifecycleService() {
 
         registerWifiMonitor()
         mjpegServer.start()
-        val url = "http://$$@@${NetworkUtils.getLocalIpAddress()}:8080"
+        val url = "http://${NetworkUtils.getLocalIpAddress()}:8080"
         _isStreaming.value = true
         _streamUrl.value = url
 
