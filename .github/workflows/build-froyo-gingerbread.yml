@@ -1,0 +1,48 @@
+name: Build Froyo & Gingerbread Legacy APK (API 8-10)
+
+on:
+  push:
+    branches: [ "main11", "master11" ]
+  workflow_dispatch:
+
+jobs:
+  build-legacy-apk:
+    runs-on: ubuntu-22.04
+
+    steps:
+      - name: Checkout Repository
+        uses: actions/checkout@v4
+
+      - name: Set up JDK 8 (Required for AGP 3.5 & Froyo/Gingerbread DEX)
+        uses: actions/setup-java@v4
+        with:
+          distribution: 'temurin'
+          java-version: '8'
+
+      - name: Setup Android SDK & Legacy Build Tools
+        uses: android-actions/setup-android@v3
+        with:
+          api-level: 10
+          build-tools: 28.0.3
+          ndk-version: 16.1.4479499
+
+      - name: Accept Android SDK Licenses
+        run: yes | sdkmanager --licenses || true
+
+      - name: Install Android 2.2 (API 8) & 2.3.3 (API 10) Platforms
+        run: |
+          sdkmanager "platforms;android-8" "platforms;android-10" "build-tools;28.0.3"
+
+      - name: Setup Gradle 5.6.4
+        uses: gradle/actions/setup-gradle@v3
+        with:
+          gradle-version: '5.6.4'
+
+      - name: Build Froyo/Gingerbread Debug APK
+        run: gradle assembleDebug --stacktrace
+
+      - name: Upload Legacy Debug APK Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: mjpeg-cam-froyo-gingerbread-debug
+          path: app/build/outputs/apk/debug/app-debug.apk
