@@ -25,6 +25,7 @@ import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
 import androidx.core.splashscreen.SplashScreen.Companion.installSplashScreen
 import com.example.mjpegcam.service.CameraStreamService
+import com.example.mjpegcam.util.NetworkUtils
 
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -64,12 +65,18 @@ class MainActivity : ComponentActivity() {
         val streamUrl by CameraStreamService.streamUrl.collectAsState()
         val isBackCamera by CameraStreamService.isBackCamera.collectAsState()
         val keepLocked by CameraStreamService.keepAliveScreenLock.collectAsState()
+        var wifiWarning by remember { mutableStateOf(false) }
 
         val permissionLauncher = rememberLauncherForActivityResult(
             ActivityResultContracts.RequestMultiplePermissions()
         ) { perms ->
             if (perms[Manifest.permission.CAMERA] == true) {
-                sendServiceAction(CameraStreamService.ACTION_START)
+                if (NetworkUtils.isWifiConnected(context)) {
+                    wifiWarning = false
+                    sendServiceAction(CameraStreamService.ACTION_START)
+                } else {
+                    wifiWarning = true
+                }
             }
         }
 
@@ -92,12 +99,21 @@ class MainActivity : ComponentActivity() {
                 shape = RoundedCornerShape(16.dp)
             ) {
                 Column(modifier = Modifier.padding(16.dp)) {
-                    Text("Live Stream URL", style = MaterialTheme.typography.labelMedium)
-                    Spacer(Modifier.height(4.dp))
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Icon(
+                            imageVector = if (isStreaming) Icons.Rounded.Wifi else Icons.Rounded.WifiOff,
+                            contentDescription = null,
+                            tint = if (isStreaming) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        Spacer(Modifier.width(8.dp))
+                        Text("Wi-Fi Stream URL", style = MaterialTheme.typography.labelMedium)
+                    }
+                    Spacer(Modifier.height(6.dp))
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Text(
-                            text = streamUrl,
+                            text = if (wifiWarning && !isStreaming) "Wi-Fi not connected!" else streamUrl,
                             style = MaterialTheme.typography.titleMedium,
+                            color = if (wifiWarning && !isStreaming) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurface,
                             modifier = Modifier.weight(1f)
                         )
                         if (isStreaming) {
@@ -174,7 +190,14 @@ class MainActivity : ComponentActivity() {
                 }
 
                 OutlinedButton(
-                    onClick = { sendServiceAction(CameraStreamService.ACTION_RESTART) },
+                    onClick = {
+                        if (NetworkUtils.isWifiConnected(context)) {
+                            wifiWarning = false
+                            sendServiceAction(CameraStreamService.ACTION_RESTART)
+                        } else {
+                            wifiWarning = true
+                        }
+                    },
                     enabled = isStreaming,
                     modifier = Modifier.weight(1f).height(52.dp),
                     shape = RoundedCornerShape(14.dp)
