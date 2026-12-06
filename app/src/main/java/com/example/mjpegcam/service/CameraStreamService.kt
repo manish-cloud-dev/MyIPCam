@@ -6,6 +6,11 @@ import android.app.NotificationManager
 import android.app.PendingIntent
 import android.content.Intent
 import android.content.pm.ServiceInfo
+import android.graphics.Bitmap
+import android.net.ConnectivityManager
+import android.net.Network
+import android.net.NetworkCapabilities
+import android.net.NetworkRequest
 import android.os.PowerManager
 import androidx.camera.core.CameraSelector
 import androidx.camera.core.ImageAnalysis
@@ -21,6 +26,7 @@ import com.example.mjpegcam.network.MjpegServer
 import com.example.mjpegcam.util.NetworkUtils
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import java.io.ByteArrayOutputStream
 import java.util.concurrent.Executors
 
 class CameraStreamService : LifecycleService() {
@@ -52,18 +58,19 @@ class CameraStreamService : LifecycleService() {
     private val mjpegServer = MjpegServer(8080)
     private val cameraExecutor = Executors.newSingleThreadExecutor()
     private var wakeLock: PowerManager.WakeLock? = null
+    private var networkCallback: ConnectivityManager.NetworkCallback? = null
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         super.onStartCommand(intent, flags, startId)
         when (intent?.action) {
             ACTION_START -> startStreaming()
-            ACTION_STOP -> stopStreaming()
+            ACTION_STOP -> stopStreaming("Not streaming")
             ACTION_FLIP -> {
                 _isBackCamera.value = !_isBackCamera.value
                 if (_isStreaming.value) bindCamera()
             }
             ACTION_RESTART -> {
-                stopStreaming()
+                stopStreaming("Restarting...")
                 startStreaming()
             }
             ACTION_LOCK_MODE -> {
@@ -77,26 +84,64 @@ class CameraStreamService : LifecycleService() {
 
     private fun startStreaming() {
         createNotificationChannel()
-        val notification = buildNotification()
         ServiceCompat.startForeground(
             this,
             NOTIF_ID,
-            notification,
+            buildNotification("Checking Wi-Fi..."),
             ServiceInfo.FOREGROUND_SERVICE_TYPE_CAMERA
         )
+
+        if (!NetworkUtils.isWifiConnected(this)) {
+            stopStreaming("Blocked: Connect to Wi-Fi first")
+            return
+        }
+
+        registerWifiMonitor()
         mjpegServer.start()
+        val url = "http://$$@@${NetworkUtils.getLocalIpAddress()}:8080"
         _isStreaming.value = true
-        _streamUrl.value = "http://${NetworkUtils.getLocalIpAddress()}:8080"
+        _streamUrl.value = url
+
+        val nm = getSystemService(NotificationManager::class.java)
+        nm.notify(NOTIF_ID, buildNotification("Streaming on $url"))
+
         updateWakeLock(_keepAliveScreenLock.value)
         bindCamera()
     }
+    private fun registerWifiMonitor() {
+        unregisterWifiMonitor()
+        val cm = getSystemService(CONNECTIVITY_SERVICE) as ConnectivityManager
+        val request = NetworkRequest.Builder()
+            .addTransportType(NetworkCapabilities.TRANSPORT_WIFI)
+            .build()
 
-    private fun stopStreaming() {
+        networkCallback = object : ConnectivityManager.NetworkCallback() {
+            override fun onLost(network: Network) {
+                stopStreaming("Stopped: Wi-Fi disconnected")
+            }
+        }
+        cm.registerNetworkCallback(request, networkCallback!!)
+    }
+
+    private fun unregisterWifiMonitor() {
+        networkCallback?.let {
+            try {
+                val cm = getSystemService(CONNECTIVITY_SERVICE) as ConnectivityManager
+                cm.unregisterNetworkCallback(it)
+            } catch (_: Exception) { }
+        }
+        networkCallback = null
+    }
+
+    private fun stopStreaming(statusMessage: String) {
+        unregisterWifiMonitor()
         _isStreaming.value = false
-        _streamUrl.value = "Not streaming"
+        _streamUrl.value = statusMessage
         updateWakeLock(false)
         mjpegServer.stop()
-        ProcessCameraProvider.getInstance(this).get().unbindAll()
+        try {
+            ProcessCameraProvider.getInstance(this).get().unbindAll()
+        } catch (_: Exception) { }
         stopForeground(STOP_FOREGROUND_REMOVE)
         stopSelf()
     }
@@ -142,8 +187,8 @@ class CameraStreamService : LifecycleService() {
     private fun processFrame(image: ImageProxy) {
         try {
             val bitmap = image.toBitmap()
-            val stream = java.io.ByteArrayOutputStream()
-            bitmap.compress(android.graphics.Bitmap.CompressFormat.JPEG, 70, stream)
+            val stream = ByteArrayOutputStream()
+            bitmap.compress(Bitmap.CompressFormat.JPEG, 70, stream)
             mjpegServer.broadcastFrame(stream.toByteArray())
         } finally {
             image.close()
@@ -159,13 +204,13 @@ class CameraStreamService : LifecycleService() {
         getSystemService(NotificationManager::class.java).createNotificationChannel(channel)
     }
 
-    private fun buildNotification(): Notification {
+    private fun buildNotification(contentText: String): Notification {
         val openIntent = PendingIntent.getActivity(
             this, 0, Intent(this, MainActivity::class.java), PendingIntent.FLAG_IMMUTABLE
         )
         return NotificationCompat.Builder(this, CHANNEL_ID)
-            .setContentTitle("MJPEG IP Camera Active")
-            .setContentText("Streaming on ${_streamUrl.value}")
+            .setContentTitle("MJPEG IP Camera")
+            .setContentText(contentText)
             .setSmallIcon(R.drawable.ic_app_logo)
             .setContentIntent(openIntent)
             .setOngoing(true)
@@ -173,6 +218,7 @@ class CameraStreamService : LifecycleService() {
     }
 
     override fun onDestroy() {
+        unregisterWifiMonitor()
         updateWakeLock(false)
         mjpegServer.stop()
         cameraExecutor.shutdown()
