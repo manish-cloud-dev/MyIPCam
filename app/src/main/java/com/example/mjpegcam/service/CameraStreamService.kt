@@ -1,12 +1,15 @@
 package com.example.mjpegcam.service
 
+import android.Manifest
 import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.content.pm.ServiceInfo
 import android.graphics.Bitmap
+import android.graphics.Matrix
 import android.net.ConnectivityManager
 import android.net.Network
 import android.net.NetworkCapabilities
@@ -16,6 +19,8 @@ import androidx.camera.core.CameraSelector
 import androidx.camera.core.ImageAnalysis
 import androidx.camera.core.ImageProxy
 import androidx.camera.lifecycle.ProcessCameraProvider
+import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.asImageBitmap
 import androidx.core.app.NotificationCompat
 import androidx.core.app.ServiceCompat
 import androidx.core.content.ContextCompat
@@ -37,7 +42,9 @@ class CameraStreamService : LifecycleService() {
         const val ACTION_FLIP = "ACTION_FLIP"
         const val ACTION_RESTART = "ACTION_RESTART"
         const val ACTION_LOCK_MODE = "ACTION_LOCK_MODE"
+        const val ACTION_TOGGLE_PREVIEW = "ACTION_TOGGLE_PREVIEW"
         const val EXTRA_KEEP_LOCKED = "EXTRA_KEEP_LOCKED"
+        const val EXTRA_PREVIEW_ENABLED = "EXTRA_PREVIEW_ENABLED"
 
         private const val CHANNEL_ID = "mjpeg_stream_channel"
         private const val NOTIF_ID = 1001
@@ -53,6 +60,12 @@ class CameraStreamService : LifecycleService() {
 
         private val _keepAliveScreenLock = MutableStateFlow(true)
         val keepAliveScreenLock = _keepAliveScreenLock.asStateFlow()
+
+        private val _isPreviewEnabled = MutableStateFlow(true)
+        val isPreviewEnabled = _isPreviewEnabled.asStateFlow()
+
+        private val _previewFrame = MutableStateFlow<ImageBitmap?>(null)
+        val previewFrame = _previewFrame.asStateFlow()
     }
 
     private val mjpegServer = MjpegServer(8080)
@@ -78,18 +91,38 @@ class CameraStreamService : LifecycleService() {
                 _keepAliveScreenLock.value = enabled
                 updateWakeLock(enabled && _isStreaming.value)
             }
+            ACTION_TOGGLE_PREVIEW -> {
+                val enabled = intent.getBooleanExtra(EXTRA_PREVIEW_ENABLED, true)
+                _isPreviewEnabled.value = enabled
+                if (!enabled) _previewFrame.value = null
+            }
         }
         return START_NOT_STICKY
     }
 
+
     private fun startStreaming() {
+        if (ContextCompat.checkSelfPermission(this, Manifest.permission.CAMERA)
+            != PackageManager.PERMISSION_GRANTED
+        ) {
+            _streamUrl.value = "Camera permission missing"
+            stopSelf()
+            return
+        }
+
         createNotificationChannel()
-        ServiceCompat.startForeground(
-            this,
-            NOTIF_ID,
-            buildNotification("Checking Wi-Fi..."),
-            ServiceInfo.FOREGROUND_SERVICE_TYPE_CAMERA
-        )
+        try {
+            ServiceCompat.startForeground(
+                this,
+                NOTIF_ID,
+                buildNotification("Checking Wi-Fi..."),
+                ServiceInfo.FOREGROUND_SERVICE_TYPE_CAMERA
+            )
+        } catch (e: SecurityException) {
+            _streamUrl.value = "Permission sync error — tap Start again"
+            stopSelf()
+            return
+        }
 
         if (!NetworkUtils.isWifiConnected(this)) {
             stopStreaming("Blocked: Connect to Wi-Fi first")
@@ -102,12 +135,13 @@ class CameraStreamService : LifecycleService() {
         _isStreaming.value = true
         _streamUrl.value = url
 
-        val nm = getSystemService(NotificationManager::class.java)
-        nm.notify(NOTIF_ID, buildNotification("Streaming on $url"))
+        getSystemService(NotificationManager::class.java)
+            .notify(NOTIF_ID, buildNotification("Streaming on $url"))
 
         updateWakeLock(_keepAliveScreenLock.value)
         bindCamera()
     }
+
     private fun registerWifiMonitor() {
         unregisterWifiMonitor()
         val cm = getSystemService(CONNECTIVITY_SERVICE) as ConnectivityManager
@@ -136,6 +170,7 @@ class CameraStreamService : LifecycleService() {
     private fun stopStreaming(statusMessage: String) {
         unregisterWifiMonitor()
         _isStreaming.value = false
+        _previewFrame.value = null
         _streamUrl.value = statusMessage
         updateWakeLock(false)
         mjpegServer.stop()
@@ -157,7 +192,6 @@ class CameraStreamService : LifecycleService() {
             if (wakeLock?.isHeld == true) wakeLock?.release()
         }
     }
-
     private fun bindCamera() {
         val cameraProviderFuture = ProcessCameraProvider.getInstance(this)
         cameraProviderFuture.addListener({
@@ -184,9 +218,23 @@ class CameraStreamService : LifecycleService() {
         }, ContextCompat.getMainExecutor(this))
     }
 
-    private fun processFrame(image: ImageProxy) {
+        private fun processFrame(image: ImageProxy) {
         try {
-            val bitmap = image.toBitmap()
+            val rawBitmap = image.toBitmap()
+            val rotation = image.imageInfo.rotationDegrees
+            val bitmap = if (rotation != 0) {
+                val matrix = Matrix().apply { postRotate(rotation.toFloat()) }
+                Bitmap.createBitmap(rawBitmap, 0, 0, rawBitmap.width, rawBitmap.height, matrix, true)
+            } else {
+                rawBitmap
+            }
+
+            // Only push frames to UI when preview toggle is enabled
+            if (_isPreviewEnabled.value) {
+                _previewFrame.value = bitmap.asImageBitmap()
+            }
+
+            // Always compress and broadcast to MJPEG clients
             val stream = ByteArrayOutputStream()
             bitmap.compress(Bitmap.CompressFormat.JPEG, 70, stream)
             mjpegServer.broadcastFrame(stream.toByteArray())
@@ -194,6 +242,7 @@ class CameraStreamService : LifecycleService() {
             image.close()
         }
     }
+
 
     private fun createNotificationChannel() {
         val channel = NotificationChannel(
