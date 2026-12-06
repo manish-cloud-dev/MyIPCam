@@ -2,21 +2,31 @@ package com.example.mjpegcam
 
 import android.Manifest
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.os.Build
 import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.AnnotatedString
@@ -45,6 +55,13 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    private fun hasCameraPermission(): Boolean {
+        return ContextCompat.checkSelfPermission(
+            this,
+            Manifest.permission.CAMERA
+        ) == PackageManager.PERMISSION_GRANTED
+    }
+
     private fun sendServiceAction(action: String, keepLocked: Boolean? = null) {
         val intent = Intent(this, CameraStreamService::class.java).apply {
             this.action = action
@@ -56,7 +73,6 @@ class MainActivity : ComponentActivity() {
             startService(intent)
         }
     }
-
     @Composable
     fun StreamControlScreen(onQuitApp: () -> Unit) {
         val context = LocalContext.current
@@ -65,18 +81,30 @@ class MainActivity : ComponentActivity() {
         val streamUrl by CameraStreamService.streamUrl.collectAsState()
         val isBackCamera by CameraStreamService.isBackCamera.collectAsState()
         val keepLocked by CameraStreamService.keepAliveScreenLock.collectAsState()
-        var wifiWarning by remember { mutableStateOf(false) }
+        val previewFrame by CameraStreamService.previewFrame.collectAsState()
+        var statusWarning by remember { mutableStateOf<String?>(null) }
+
+        val startIfReady = {
+            if (!hasCameraPermission()) {
+                statusWarning = "Camera permission required"
+            } else if (!NetworkUtils.isWifiConnected(context)) {
+                statusWarning = "Wi-Fi not connected!"
+            } else {
+                statusWarning = null
+                Handler(Looper.getMainLooper()).post {
+                    sendServiceAction(CameraStreamService.ACTION_START)
+                }
+            }
+        }
 
         val permissionLauncher = rememberLauncherForActivityResult(
             ActivityResultContracts.RequestMultiplePermissions()
         ) { perms ->
-            if (perms[Manifest.permission.CAMERA] == true) {
-                if (NetworkUtils.isWifiConnected(context)) {
-                    wifiWarning = false
-                    sendServiceAction(CameraStreamService.ACTION_START)
-                } else {
-                    wifiWarning = true
-                }
+            val cameraGranted = perms[Manifest.permission.CAMERA] == true || hasCameraPermission()
+            if (cameraGranted) {
+                startIfReady()
+            } else {
+                statusWarning = "Camera permission denied"
             }
         }
 
@@ -84,8 +112,9 @@ class MainActivity : ComponentActivity() {
             modifier = Modifier
                 .fillMaxSize()
                 .systemBarsPadding()
+                .verticalScroll(rememberScrollState())
                 .padding(20.dp),
-            verticalArrangement = Arrangement.spacedBy(16.dp)
+            verticalArrangement = Arrangement.spacedBy(14.dp)
         ) {
             Text(
                 text = "MJPEG IP Camera",
@@ -93,12 +122,54 @@ class MainActivity : ComponentActivity() {
                 fontWeight = FontWeight.Bold
             )
 
+            // Compact Live Preview Box
+            ElevatedCard(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(190.dp),
+                shape = RoundedCornerShape(16.dp)
+            ) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .background(Color(0xFF0E1013)),
+                    contentAlignment = Alignment.Center
+                ) {
+                    val frame = previewFrame
+                    if (isStreaming && frame != null) {
+                        Image(
+                            bitmap = frame,
+                            contentDescription = "Live Camera Preview",
+                            contentScale = ContentScale.Crop,
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .clip(RoundedCornerShape(16.dp))
+                        )
+                    } else {
+                        Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                            Icon(
+                                imageVector = Icons.Rounded.VideocamOff,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.size(32.dp)
+                            )
+                            Spacer(Modifier.height(6.dp))
+                            Text(
+                                text = "Preview offline",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                    }
+                }
+            }
+
             // IP & Feed URL Card
             ElevatedCard(
                 modifier = Modifier.fillMaxWidth(),
                 shape = RoundedCornerShape(16.dp)
             ) {
-                Column(modifier = Modifier.padding(16.dp)) {
+                Column(modifier = Modifier.padding(14.dp)) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Icon(
                             imageVector = if (isStreaming) Icons.Rounded.Wifi else Icons.Rounded.WifiOff,
@@ -108,12 +179,14 @@ class MainActivity : ComponentActivity() {
                         Spacer(Modifier.width(8.dp))
                         Text("Wi-Fi Stream URL", style = MaterialTheme.typography.labelMedium)
                     }
-                    Spacer(Modifier.height(6.dp))
+                    Spacer(Modifier.height(4.dp))
                     Row(verticalAlignment = Alignment.CenterVertically) {
+                        val displayText = if (!isStreaming && statusWarning != null) statusWarning!! else streamUrl
+                        val isError = !isStreaming && statusWarning != null
                         Text(
-                            text = if (wifiWarning && !isStreaming) "Wi-Fi not connected!" else streamUrl,
+                            text = displayText,
                             style = MaterialTheme.typography.titleMedium,
-                            color = if (wifiWarning && !isStreaming) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurface,
+                            color = if (isError) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurface,
                             modifier = Modifier.weight(1f)
                         )
                         if (isStreaming) {
@@ -131,7 +204,7 @@ class MainActivity : ComponentActivity() {
                 shape = RoundedCornerShape(16.dp)
             ) {
                 Row(
-                    modifier = Modifier.padding(16.dp),
+                    modifier = Modifier.padding(14.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Column(modifier = Modifier.weight(1f)) {
@@ -152,12 +225,16 @@ class MainActivity : ComponentActivity() {
             Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                 Button(
                     onClick = {
-                        val perms = mutableListOf(Manifest.permission.CAMERA)
-                        if (Build.VERSION.SDK_INT >= 33) perms.add(Manifest.permission.POST_NOTIFICATIONS)
-                        permissionLauncher.launch(perms.toTypedArray())
+                        if (hasCameraPermission()) {
+                            startIfReady()
+                        } else {
+                            val perms = mutableListOf(Manifest.permission.CAMERA)
+                            if (Build.VERSION.SDK_INT >= 33) perms.add(Manifest.permission.POST_NOTIFICATIONS)
+                            permissionLauncher.launch(perms.toTypedArray())
+                        }
                     },
                     enabled = !isStreaming,
-                    modifier = Modifier.weight(1f).height(52.dp),
+                    modifier = Modifier.weight(1f).height(50.dp),
                     shape = RoundedCornerShape(14.dp)
                 ) {
                     Icon(Icons.Rounded.PlayArrow, contentDescription = null)
@@ -166,9 +243,12 @@ class MainActivity : ComponentActivity() {
                 }
 
                 FilledTonalButton(
-                    onClick = { sendServiceAction(CameraStreamService.ACTION_STOP) },
+                    onClick = {
+                        statusWarning = null
+                        sendServiceAction(CameraStreamService.ACTION_STOP)
+                    },
                     enabled = isStreaming,
-                    modifier = Modifier.weight(1f).height(52.dp),
+                    modifier = Modifier.weight(1f).height(50.dp),
                     shape = RoundedCornerShape(14.dp)
                 ) {
                     Icon(Icons.Rounded.Stop, contentDescription = null)
@@ -181,7 +261,7 @@ class MainActivity : ComponentActivity() {
             Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                 OutlinedButton(
                     onClick = { sendServiceAction(CameraStreamService.ACTION_FLIP) },
-                    modifier = Modifier.weight(1f).height(52.dp),
+                    modifier = Modifier.weight(1f).height(50.dp),
                     shape = RoundedCornerShape(14.dp)
                 ) {
                     Icon(Icons.Rounded.Cameraswitch, contentDescription = null)
@@ -192,14 +272,14 @@ class MainActivity : ComponentActivity() {
                 OutlinedButton(
                     onClick = {
                         if (NetworkUtils.isWifiConnected(context)) {
-                            wifiWarning = false
+                            statusWarning = null
                             sendServiceAction(CameraStreamService.ACTION_RESTART)
                         } else {
-                            wifiWarning = true
+                            statusWarning = "Wi-Fi not connected!"
                         }
                     },
                     enabled = isStreaming,
-                    modifier = Modifier.weight(1f).height(52.dp),
+                    modifier = Modifier.weight(1f).height(50.dp),
                     shape = RoundedCornerShape(14.dp)
                 ) {
                     Icon(Icons.Rounded.Refresh, contentDescription = null)
@@ -208,19 +288,17 @@ class MainActivity : ComponentActivity() {
                 }
             }
 
-            Spacer(Modifier.weight(1f))
-
             // Quit App Button
             Button(
                 onClick = onQuitApp,
                 colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.error),
-                modifier = Modifier.fillMaxWidth().height(52.dp),
+                modifier = Modifier.fillMaxWidth().height(50.dp),
                 shape = RoundedCornerShape(14.dp)
-            ) {
+             ) {
                 Icon(Icons.Rounded.PowerSettingsNew, contentDescription = null)
                 Spacer(Modifier.width(8.dp))
                 Text("Stop & Quit App")
-            }
-        }
-    }
+              }
+          }
+      }
 }
