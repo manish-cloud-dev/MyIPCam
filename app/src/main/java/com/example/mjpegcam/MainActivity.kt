@@ -62,10 +62,15 @@ class MainActivity : ComponentActivity() {
         ) == PackageManager.PERMISSION_GRANTED
     }
 
-    private fun sendServiceAction(action: String, keepLocked: Boolean? = null) {
+    private fun sendServiceAction(
+        action: String,
+        keepLocked: Boolean? = null,
+        previewEnabled: Boolean? = null
+    ) {
         val intent = Intent(this, CameraStreamService::class.java).apply {
             this.action = action
             if (keepLocked != null) putExtra(CameraStreamService.EXTRA_KEEP_LOCKED, keepLocked)
+            if (previewEnabled != null) putExtra(CameraStreamService.EXTRA_PREVIEW_ENABLED, previewEnabled)
         }
         if (action == CameraStreamService.ACTION_START || action == CameraStreamService.ACTION_RESTART) {
             ContextCompat.startForegroundService(this, intent)
@@ -81,6 +86,7 @@ class MainActivity : ComponentActivity() {
         val streamUrl by CameraStreamService.streamUrl.collectAsState()
         val isBackCamera by CameraStreamService.isBackCamera.collectAsState()
         val keepLocked by CameraStreamService.keepAliveScreenLock.collectAsState()
+        val isPreviewEnabled by CameraStreamService.isPreviewEnabled.collectAsState()
         val previewFrame by CameraStreamService.previewFrame.collectAsState()
         var statusWarning by remember { mutableStateOf<String?>(null) }
 
@@ -122,7 +128,7 @@ class MainActivity : ComponentActivity() {
                 fontWeight = FontWeight.Bold
             )
 
-            // Compact Live Preview Box
+            // Compact Live Preview Box with Toggle Button
             ElevatedCard(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -136,7 +142,7 @@ class MainActivity : ComponentActivity() {
                     contentAlignment = Alignment.Center
                 ) {
                     val frame = previewFrame
-                    if (isStreaming && frame != null) {
+                    if (isStreaming && isPreviewEnabled && frame != null) {
                         Image(
                             bitmap = frame,
                             contentDescription = "Live Camera Preview",
@@ -148,22 +154,56 @@ class MainActivity : ComponentActivity() {
                     } else {
                         Column(horizontalAlignment = Alignment.CenterHorizontally) {
                             Icon(
-                                imageVector = Icons.Rounded.VideocamOff,
+                                imageVector = if (isStreaming && !isPreviewEnabled) {
+                                    Icons.Rounded.VisibilityOff
+                                } else {
+                                    Icons.Rounded.VideocamOff
+                                },
                                 contentDescription = null,
                                 tint = MaterialTheme.colorScheme.onSurfaceVariant,
                                 modifier = Modifier.size(32.dp)
                             )
                             Spacer(Modifier.height(6.dp))
                             Text(
-                                text = "Preview offline",
+                                text = if (isStreaming && !isPreviewEnabled) {
+                                    "Preview paused (still streaming)"
+                                } else {
+                                    "Preview offline"
+                                },
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
                         }
                     }
+
+                    // Top-right Toggle Preview Button
+                    FilledTonalButton(
+                        onClick = {
+                            sendServiceAction(
+                                action = CameraStreamService.ACTION_TOGGLE_PREVIEW,
+                                previewEnabled = !isPreviewEnabled
+                            )
+                        },
+                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp),
+                        modifier = Modifier
+                            .align(Alignment.TopEnd)
+                            .padding(10.dp)
+                            .height(34.dp),
+                        shape = RoundedCornerShape(10.dp)
+                    ) {
+                        Icon(
+                            imageVector = if (isPreviewEnabled) Icons.Rounded.VisibilityOff else Icons.Rounded.Visibility,
+                            contentDescription = null,
+                            modifier = Modifier.size(16.dp)
+                        )
+                        Spacer(Modifier.width(6.dp))
+                        Text(
+                            text = if (isPreviewEnabled) "Hide" else "Show",
+                            style = MaterialTheme.typography.labelMedium
+                        )
+                    }
                 }
             }
-
             // IP & Feed URL Card
             ElevatedCard(
                 modifier = Modifier.fillMaxWidth(),
@@ -294,11 +334,11 @@ class MainActivity : ComponentActivity() {
                 colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.error),
                 modifier = Modifier.fillMaxWidth().height(50.dp),
                 shape = RoundedCornerShape(14.dp)
-             ) {
+            ) {
                 Icon(Icons.Rounded.PowerSettingsNew, contentDescription = null)
                 Spacer(Modifier.width(8.dp))
                 Text("Stop & Quit App")
-              }
-          }
-      }
+            }
+        }
+    }
 }
