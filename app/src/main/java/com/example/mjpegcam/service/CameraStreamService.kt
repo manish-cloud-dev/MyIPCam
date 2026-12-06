@@ -42,7 +42,9 @@ class CameraStreamService : LifecycleService() {
         const val ACTION_FLIP = "ACTION_FLIP"
         const val ACTION_RESTART = "ACTION_RESTART"
         const val ACTION_LOCK_MODE = "ACTION_LOCK_MODE"
+        const val ACTION_TOGGLE_PREVIEW = "ACTION_TOGGLE_PREVIEW"
         const val EXTRA_KEEP_LOCKED = "EXTRA_KEEP_LOCKED"
+        const val EXTRA_PREVIEW_ENABLED = "EXTRA_PREVIEW_ENABLED"
 
         private const val CHANNEL_ID = "mjpeg_stream_channel"
         private const val NOTIF_ID = 1001
@@ -59,6 +61,9 @@ class CameraStreamService : LifecycleService() {
         private val _keepAliveScreenLock = MutableStateFlow(true)
         val keepAliveScreenLock = _keepAliveScreenLock.asStateFlow()
 
+        private val _isPreviewEnabled = MutableStateFlow(true)
+        val isPreviewEnabled = _isPreviewEnabled.asStateFlow()
+
         private val _previewFrame = MutableStateFlow<ImageBitmap?>(null)
         val previewFrame = _previewFrame.asStateFlow()
     }
@@ -67,6 +72,7 @@ class CameraStreamService : LifecycleService() {
     private val cameraExecutor = Executors.newSingleThreadExecutor()
     private var wakeLock: PowerManager.WakeLock? = null
     private var networkCallback: ConnectivityManager.NetworkCallback? = null
+
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         super.onStartCommand(intent, flags, startId)
         when (intent?.action) {
@@ -85,9 +91,15 @@ class CameraStreamService : LifecycleService() {
                 _keepAliveScreenLock.value = enabled
                 updateWakeLock(enabled && _isStreaming.value)
             }
+            ACTION_TOGGLE_PREVIEW -> {
+                val enabled = intent.getBooleanExtra(EXTRA_PREVIEW_ENABLED, true)
+                _isPreviewEnabled.value = enabled
+                if (!enabled) _previewFrame.value = null
+            }
         }
         return START_NOT_STICKY
     }
+
 
     private fun startStreaming() {
         if (ContextCompat.checkSelfPermission(this, Manifest.permission.CAMERA)
@@ -206,7 +218,7 @@ class CameraStreamService : LifecycleService() {
         }, ContextCompat.getMainExecutor(this))
     }
 
-    private fun processFrame(image: ImageProxy) {
+        private fun processFrame(image: ImageProxy) {
         try {
             val rawBitmap = image.toBitmap()
             val rotation = image.imageInfo.rotationDegrees
@@ -217,10 +229,12 @@ class CameraStreamService : LifecycleService() {
                 rawBitmap
             }
 
-            // Update live preview flow for UI
-            _previewFrame.value = bitmap.asImageBitmap()
+            // Only push frames to UI when preview toggle is enabled
+            if (_isPreviewEnabled.value) {
+                _previewFrame.value = bitmap.asImageBitmap()
+            }
 
-            // Compress and broadcast to MJPEG clients
+            // Always compress and broadcast to MJPEG clients
             val stream = ByteArrayOutputStream()
             bitmap.compress(Bitmap.CompressFormat.JPEG, 70, stream)
             mjpegServer.broadcastFrame(stream.toByteArray())
@@ -228,6 +242,7 @@ class CameraStreamService : LifecycleService() {
             image.close()
         }
     }
+
 
     private fun createNotificationChannel() {
         val channel = NotificationChannel(
